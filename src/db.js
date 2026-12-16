@@ -167,6 +167,19 @@ async function getTotalWaitingCount() {
   return count || 0;
 }
 
+async function getLastProcessedMailNumber() {
+  const { data, error } = await supabase
+    .from('submissions')
+    .select('id')
+    .neq('status', 'waiting')
+    .order('updated_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data ? data.id : null;
+}
+
 async function createSubmission(userId, email) {
   const normalizedEmail = email.trim().toLowerCase();
 
@@ -358,6 +371,7 @@ module.exports = {
   findBlockingSubmissionByEmail,
   getWaitingNumber,
   getTotalWaitingCount,
+  getLastProcessedMailNumber,
   createSubmission,
   getSubmissionWithUser,
   updateSubmissionStatus,

@@ -94,15 +94,23 @@ async function safeEditOrReply(ctx, htmlText, keyboard) {
   return ctx.reply(htmlText, options);
 }
 
+function formatLastProcessed(lastId) {
+  return lastId ? `#${lastId}` : 'None yet';
+}
+
 async function renderHomeMenu(ctx, user) {
-  const settings = await db.getSettings();
-  const waitingTotal = await db.getTotalWaitingCount();
+  const [settings, waitingTotal, lastProcessedId] = await Promise.all([
+    db.getSettings(),
+    db.getTotalWaitingCount(),
+    db.getLastProcessedMailNumber(),
+  ]);
   const adminFlag = isAdmin(user.telegram_id);
 
   const text =
     `👋 <b>Welcome, ${escapeHtml(user.first_name || 'User')}!</b>\n\n` +
     `💵 <b>Per Approved OTP Reward:</b> <b>${formatTaka(settings.otp_reward_taka)} Taka</b>\n` +
     `💰 <b>Your Balance:</b> <b>${formatTaka(user.balance)} Taka</b>\n` +
+    `✅ <b>Last Processed Mail Number:</b> <b>${formatLastProcessed(lastProcessedId)}</b>\n` +
     `⏳ <b>Active Waiting Queue:</b> <b>${waitingTotal}</b>\n\n` +
     `Select an option from the inline buttons below:`;
 
@@ -159,11 +167,16 @@ async function handleEmailSubmission(ctx, user, rawEmail) {
   const existing = await db.findBlockingSubmissionByEmail(email);
   if (existing) {
     if (existing.user_id === user.telegram_id && existing.status === 'waiting') {
-      const waitingNumber = await db.getWaitingNumber(existing.id);
+      const [waitingNumber, lastProcessedId] = await Promise.all([
+        db.getWaitingNumber(existing.id),
+        db.getLastProcessedMailNumber(),
+      ]);
       await db.setUserState(user.telegram_id, null, null);
       return ctx.reply(
         `ℹ️ <b>This mail is already in the waiting queue!</b>\n\n` +
           `📧 <b>Mail:</b> <code>${escapeHtml(existing.email)}</code>\n` +
+          `🔢 <b>Your Mail Number:</b> <b>#${existing.id}</b>\n` +
+          `✅ <b>Last Processed Mail Number:</b> <b>${formatLastProcessed(lastProcessedId)}</b>\n` +
           `⏳ <b>Your Waiting Number:</b> <b>#${waitingNumber}</b>`,
         {
           parse_mode: 'HTML',
@@ -184,14 +197,17 @@ async function handleEmailSubmission(ctx, user, rawEmail) {
     );
   }
 
-  const [{ submission, waitingNumber }, settings] = await Promise.all([
+  const [{ submission, waitingNumber }, settings, lastProcessedId] = await Promise.all([
     db.createSubmission(user.telegram_id, email),
     db.getSettings(),
+    db.getLastProcessedMailNumber(),
   ]);
 
   await ctx.reply(
     `✅ <b>Mail Submitted Successfully!</b>\n\n` +
       `📧 <b>Mail:</b> <code>${escapeHtml(submission.email)}</code>\n` +
+      `🔢 <b>Your Mail Number:</b> <b>#${submission.id}</b>\n` +
+      `✅ <b>Last Processed Mail Number:</b> <b>${formatLastProcessed(lastProcessedId)}</b>\n` +
       `⏳ <b>Your Waiting Number:</b> <b>#${waitingNumber}</b>\n` +
       `💵 <b>Reward on Approval:</b> <b>${formatTaka(settings.otp_reward_taka)} Taka</b>\n\n` +
       `Admin will send an OTP to create the account. Keep your mail inbox open — you will receive a message here when the OTP is sent!`,
@@ -312,9 +328,10 @@ function createBot() {
   });
 
   bot.action('menu:current_option', async (ctx) => {
-    const [settings, waitingTotal] = await Promise.all([
+    const [settings, waitingTotal, lastProcessedId] = await Promise.all([
       db.getSettings(),
       db.getTotalWaitingCount(),
+      db.getLastProcessedMailNumber(),
     ]);
     await ctx.answerCbQuery(
       `Current 1 Mail Price: ${formatTaka(settings.otp_reward_taka)} Taka`
@@ -325,6 +342,7 @@ function createBot() {
       `💵 <b>Current Option</b>\n\n` +
         `📧 <b>Current 1 Mail Price:</b> <b>${formatTaka(settings.otp_reward_taka)} Taka</b>\n` +
         `💳 <b>Minimum Cashout:</b> <b>${formatTaka(settings.min_cashout_taka)} Taka</b>\n` +
+        `✅ <b>Last Processed Mail Number:</b> <b>${formatLastProcessed(lastProcessedId)}</b>\n` +
         `⏳ <b>Active Waiting Queue:</b> <b>${waitingTotal}</b>\n\n` +
         `Submit your mail address below and receive <b>${formatTaka(
           settings.otp_reward_taka
@@ -357,12 +375,17 @@ function createBot() {
   bot.action('menu:my_queue', async (ctx) => {
     await ctx.answerCbQuery();
     const user = await db.upsertUser(ctx.from);
-    const subs = await db.getUserSubmissions(user.telegram_id, 8);
+    const [subs, lastProcessedId] = await Promise.all([
+      db.getUserSubmissions(user.telegram_id, 8),
+      db.getLastProcessedMailNumber(),
+    ]);
 
     if (subs.length === 0) {
       return safeEditOrReply(
         ctx,
-        `📭 <b>No Submitted Mails Yet</b>\n\nTap below to submit your first mail address:`,
+        `📭 <b>No Submitted Mails Yet</b>\n\n` +
+          `✅ <b>Last Processed Mail Number:</b> <b>${formatLastProcessed(lastProcessedId)}</b>\n\n` +
+          `Tap below to submit your first mail address:`,
         Markup.inlineKeyboard([
           [Markup.button.callback('📧 Submit Mail Address', 'menu:submit_email')],
           [Markup.button.callback('🏠 Main Menu', 'menu:home')],
@@ -373,7 +396,9 @@ function createBot() {
     const lines = subs.map((s) => {
       const waitInfo =
         s.status === 'waiting' ? ` — <b>Waiting #${s.waitingNumber}</b>` : '';
-      return `• <code>${escapeHtml(s.email)}</code>\n  └ ${statusBadge(s.status)}${waitInfo}`;
+      return `• <b>#${s.id}</b> — <code>${escapeHtml(s.email)}</code>\n  └ ${statusBadge(
+        s.status
+      )}${waitInfo}`;
     });
 
     const buttons = [];
@@ -395,7 +420,9 @@ function createBot() {
 
     await safeEditOrReply(
       ctx,
-      `⏳ <b>Your Recent Submissions & Waiting Status</b>\n\n${lines.join('\n\n')}`,
+      `⏳ <b>Your Recent Submissions & Waiting Status</b>\n` +
+        `✅ <b>Last Processed Mail Number:</b> <b>${formatLastProcessed(lastProcessedId)}</b>\n\n` +
+        `${lines.join('\n\n')}`,
       Markup.inlineKeyboard(buttons)
     );
   });
@@ -409,13 +436,20 @@ function createBot() {
     }
 
     if (sub.status === 'waiting') {
-      const waitingNumber = await db.getWaitingNumber(sub.id);
-      const settings = await db.getSettings();
-      await ctx.answerCbQuery(`⏳ Your current Waiting Number is #${waitingNumber}`);
+      const [waitingNumber, settings, lastProcessedId] = await Promise.all([
+        db.getWaitingNumber(sub.id),
+        db.getSettings(),
+        db.getLastProcessedMailNumber(),
+      ]);
+      await ctx.answerCbQuery(
+        `⏳ Waiting #${waitingNumber} | Last Processed: ${formatLastProcessed(lastProcessedId)}`
+      );
       return safeEditOrReply(
         ctx,
         `✅ <b>Mail Submitted Successfully!</b>\n\n` +
           `📧 <b>Mail:</b> <code>${escapeHtml(sub.email)}</code>\n` +
+          `🔢 <b>Your Mail Number:</b> <b>#${sub.id}</b>\n` +
+          `✅ <b>Last Processed Mail Number:</b> <b>${formatLastProcessed(lastProcessedId)}</b>\n` +
           `⏳ <b>Your Waiting Number:</b> <b>#${waitingNumber}</b>\n` +
           `💵 <b>Reward on Approval:</b> <b>${formatTaka(settings.otp_reward_taka)} Taka</b>\n\n` +
           `Admin will send an OTP to create the account. Keep your mail inbox open!`,
