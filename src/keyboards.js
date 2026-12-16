@@ -144,6 +144,12 @@ function adminPanelKeyboard(stats) {
     ],
     [
       Markup.button.callback(
+        `💰 Users With Balance (${stats.usersWithBalance || 0})`,
+        'admin:users_balance'
+      ),
+    ],
+    [
+      Markup.button.callback(
         `💸 Pending Cashouts (${stats.pendingCashouts})`,
         'admin:list_cashouts'
       ),

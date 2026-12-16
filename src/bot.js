@@ -139,6 +139,37 @@ function buildAdminOtpCard(sub, userRow) {
   );
 }
 
+function buildAdminStatsText(stats) {
+  return (
+    `🛠 <b>Admin Control Panel</b>\n\n` +
+    `👥 <b>Total Users:</b> ${stats.totalUsers}\n` +
+    `💰 <b>Users With Balance:</b> <b>${stats.usersWithBalance}</b> (Total: <b>${formatTaka(
+      stats.totalUnpaidBalance
+    )} Taka</b>)\n` +
+    `💵 <b>OTP Approval Amount:</b> <b>${formatTaka(stats.otpRewardTaka)} Taka</b>\n` +
+    `💳 <b>Minimum Cashout:</b> <b>${formatTaka(stats.minCashoutTaka)} Taka</b>\n` +
+    `⏳ <b>Waiting Queue:</b> ${stats.waitingEmails}\n` +
+    `🕒 <b>Failed / Check Later:</b> ${stats.failedLaterEmails}\n` +
+    `✅ <b>Approved Mails:</b> ${stats.approvedEmails}\n` +
+    `💸 <b>Pending Cashouts:</b> ${stats.pendingCashouts}`
+  );
+}
+
+function buildWithdrawReminderMessage(balance) {
+  return (
+    `🔔 <b>Cashout Reminder from Admin!</b>\n\n` +
+    `💰 <b>Your Available Balance:</b> <b>${formatTaka(balance)} Taka</b>\n\n` +
+    `You have balance in your account! Please withdraw your cash now via <b>bKash</b> or <b>Nagad</b> using the button below:`
+  );
+}
+
+function buildWithdrawReminderKeyboard() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('💰 Withdraw Cash Now', 'menu:cashout')],
+    [Markup.button.callback('🏦 Save bKash / Nagad Number', 'menu:payment_methods')],
+    [Markup.button.callback('🏠 Main Menu', 'menu:home')],
+  ]);
+}
 function buildAdminCashoutCard(wd, userRow) {
   const methodLabel = wd.method === 'bkash' ? 'bKash' : 'Nagad';
   return (
@@ -298,20 +329,10 @@ function createBot() {
     await db.upsertUser(ctx.from);
     await db.setUserState(ctx.from.id, null, null);
     const stats = await db.getBotStats();
-    await ctx.reply(
-      `🛠 <b>Admin Control Panel</b>\n\n` +
-        `👥 <b>Total Users:</b> ${stats.totalUsers}\n` +
-        `💵 <b>OTP Approval Amount:</b> <b>${formatTaka(stats.otpRewardTaka)} Taka</b>\n` +
-        `💳 <b>Minimum Cashout:</b> <b>${formatTaka(stats.minCashoutTaka)} Taka</b>\n` +
-        `⏳ <b>Waiting Queue:</b> ${stats.waitingEmails}\n` +
-        `🕒 <b>Failed / Check Later:</b> ${stats.failedLaterEmails}\n` +
-        `✅ <b>Approved Mails:</b> ${stats.approvedEmails}\n` +
-        `💸 <b>Pending Cashouts:</b> ${stats.pendingCashouts}`,
-      {
-        parse_mode: 'HTML',
-        ...kb.adminPanelKeyboard(stats),
-      }
-    );
+    await ctx.reply(buildAdminStatsText(stats), {
+      parse_mode: 'HTML',
+      ...kb.adminPanelKeyboard(stats),
+    });
   });
 
   // ==========================================================================
@@ -1048,17 +1069,156 @@ function createBot() {
     await db.setUserState(ctx.from.id, null, null);
     const stats = await db.getBotStats();
 
+    await safeEditOrReply(ctx, buildAdminStatsText(stats), kb.adminPanelKeyboard(stats));
+  });
+
+  bot.action('admin:users_balance', async (ctx) => {
+    if (!isAdmin(ctx.from.id)) {
+      return ctx.answerCbQuery('Unauthorized', { show_alert: true });
+    }
+    await ctx.answerCbQuery();
+
+    const users = await db.getUsersWithBalance(50);
+    if (users.length === 0) {
+      return safeEditOrReply(
+        ctx,
+        `💰 <b>Users With Balance</b>\n\nNo user currently has an unpaid balance in the bot.`,
+        kb.cancelToHomeKeyboard('admin:panel', '🔙 Back to Admin Panel')
+      );
+    }
+
+    const totalBalance = users.reduce((sum, u) => sum + Number(u.balance || 0), 0);
+    const displayUsers = users.slice(0, 20);
+
+    const lines = displayUsers.map((u, idx) => {
+      const methods = [
+        u.bkash_number ? `bKash: <code>${escapeHtml(u.bkash_number)}</code>` : null,
+        u.nagad_number ? `Nagad: <code>${escapeHtml(u.nagad_number)}</code>` : null,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      const methodText = methods ? `\n   └ 📱 ${methods}` : '\n   └ ⚠️ <i>No bKash/Nagad saved</i>';
+      return `${idx + 1}. ${formatUserDisplay(u)} — <b>${formatTaka(
+        u.balance
+      )} Taka</b>${methodText}`;
+    });
+
+    const buttons = [
+      [
+        Markup.button.callback(
+          `🔔 Notify ALL to Withdraw (${users.length})`,
+          'admin:notify_wd_all'
+        ),
+      ],
+    ];
+
+    for (const u of users.slice(0, 15)) {
+      const labelName = u.username ? `@${u.username}` : u.first_name || `ID ${u.telegram_id}`;
+      buttons.push([
+        Markup.button.callback(
+          `🔔 Notify ${labelName} — ${formatTaka(u.balance)} Tk`,
+          `admin:notify_wd:${u.telegram_id}`
+        ),
+      ]);
+    }
+
+    buttons.push([
+      Markup.button.callback('🔄 Refresh', 'admin:users_balance'),
+      Markup.button.callback('🔙 Admin Panel', 'admin:panel'),
+    ]);
+
     await safeEditOrReply(
       ctx,
-      `🛠 <b>Admin Control Panel</b>\n\n` +
-        `👥 <b>Total Users:</b> ${stats.totalUsers}\n` +
-        `💵 <b>OTP Approval Amount:</b> <b>${formatTaka(stats.otpRewardTaka)} Taka</b>\n` +
-        `💳 <b>Minimum Cashout:</b> <b>${formatTaka(stats.minCashoutTaka)} Taka</b>\n` +
-        `⏳ <b>Waiting Queue:</b> ${stats.waitingEmails}\n` +
-        `🕒 <b>Failed / Check Later:</b> ${stats.failedLaterEmails}\n` +
-        `✅ <b>Approved Mails:</b> ${stats.approvedEmails}\n` +
-        `💸 <b>Pending Cashouts:</b> ${stats.pendingCashouts}`,
-      kb.adminPanelKeyboard(stats)
+      `💰 <b>Users With Balance (${users.length} Users | Total: ${formatTaka(
+        totalBalance
+      )} Taka)</b>\n\n` +
+        `${lines.join('\n\n')}` +
+        (users.length > 20 ? `\n\n<i>...and ${users.length - 20} more user(s)</i>` : '') +
+        `\n\nTap a button below to send a <b>Withdraw Cash</b> notification:`,
+      Markup.inlineKeyboard(buttons)
+    );
+  });
+
+  bot.action(/^admin:notify_wd:(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx.from.id)) {
+      return ctx.answerCbQuery('Unauthorized', { show_alert: true });
+    }
+
+    const targetId = Number(ctx.match[1]);
+    const targetUser = await db.getUser(targetId);
+
+    if (!targetUser || Number(targetUser.balance) <= 0) {
+      return ctx.answerCbQuery('This user no longer has a positive balance.', {
+        show_alert: true,
+      });
+    }
+
+    try {
+      await ctx.telegram.sendMessage(
+        targetUser.telegram_id,
+        buildWithdrawReminderMessage(targetUser.balance),
+        {
+          parse_mode: 'HTML',
+          ...buildWithdrawReminderKeyboard(),
+        }
+      );
+      const label = targetUser.username
+        ? `@${targetUser.username}`
+        : targetUser.first_name || targetUser.telegram_id;
+      return ctx.answerCbQuery(`✅ Withdraw notification sent to ${label}!`, {
+        show_alert: true,
+      });
+    } catch (err) {
+      console.error(`Failed to notify user ${targetId}:`, err.message);
+      return ctx.answerCbQuery(
+        `❌ Failed to deliver message (user may have blocked the bot).`,
+        { show_alert: true }
+      );
+    }
+  });
+
+  bot.action('admin:notify_wd_all', async (ctx) => {
+    if (!isAdmin(ctx.from.id)) {
+      return ctx.answerCbQuery('Unauthorized', { show_alert: true });
+    }
+
+    const users = await db.getUsersWithBalance(500);
+    if (users.length === 0) {
+      return ctx.answerCbQuery('No users with balance found.', { show_alert: true });
+    }
+
+    await ctx.answerCbQuery(`Sending notifications to ${users.length} user(s)...`);
+
+    let sent = 0;
+    let failed = 0;
+    for (const u of users) {
+      try {
+        await ctx.telegram.sendMessage(
+          u.telegram_id,
+          buildWithdrawReminderMessage(u.balance),
+          {
+            parse_mode: 'HTML',
+            ...buildWithdrawReminderKeyboard(),
+          }
+        );
+        sent++;
+      } catch (err) {
+        failed++;
+        console.error(`Failed to notify user ${u.telegram_id}:`, err.message);
+      }
+    }
+
+    await ctx.reply(
+      `🔔 <b>Withdraw Notification Broadcast Complete!</b>\n\n` +
+        `✅ <b>Delivered:</b> ${sent}\n` +
+        (failed > 0 ? `❌ <b>Failed / Blocked:</b> ${failed}\n` : ''),
+      {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [Markup.button.callback('💰 Back to Users With Balance', 'admin:users_balance')],
+          [Markup.button.callback('🛠 Admin Panel', 'admin:panel')],
+        ]),
+      }
     );
   });
 

@@ -325,28 +325,53 @@ async function getPendingWithdrawals(limit = 10) {
   return data || [];
 }
 
+async function getUsersWithBalance(limit = 100) {
+  const { data, error } = await supabase
+    .from('users')
+    .select('*')
+    .gt('balance', 0)
+    .order('balance', { ascending: false })
+    .limit(limit);
+  if (error) throw error;
+  return data || [];
+}
+
 async function getBotStats() {
-  const [usersRes, waitingRes, failedRes, approvedRes, pendingWdRes, settings] =
-    await Promise.all([
-      supabase.from('users').select('telegram_id', { count: 'exact', head: true }),
-      supabase
-        .from('submissions')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'waiting'),
-      supabase
-        .from('submissions')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'failed_later'),
-      supabase
-        .from('submissions')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'approved'),
-      supabase
-        .from('withdrawals')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'pending'),
-      getSettings(),
-    ]);
+  const [
+    usersRes,
+    waitingRes,
+    failedRes,
+    approvedRes,
+    pendingWdRes,
+    balanceUsersRes,
+    settings,
+  ] = await Promise.all([
+    supabase.from('users').select('telegram_id', { count: 'exact', head: true }),
+    supabase
+      .from('submissions')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'waiting'),
+    supabase
+      .from('submissions')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'failed_later'),
+    supabase
+      .from('submissions')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'approved'),
+    supabase
+      .from('withdrawals')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'pending'),
+    supabase.from('users').select('balance').gt('balance', 0),
+    getSettings(),
+  ]);
+
+  const balanceRows = balanceUsersRes.data || [];
+  const totalUnpaidBalance = balanceRows.reduce(
+    (sum, r) => sum + Number(r.balance || 0),
+    0
+  );
 
   return {
     totalUsers: usersRes.count || 0,
@@ -354,6 +379,8 @@ async function getBotStats() {
     failedLaterEmails: failedRes.count || 0,
     approvedEmails: approvedRes.count || 0,
     pendingCashouts: pendingWdRes.count || 0,
+    usersWithBalance: balanceRows.length,
+    totalUnpaidBalance,
     otpRewardTaka: settings.otp_reward_taka,
     minCashoutTaka: settings.min_cashout_taka,
   };
@@ -384,5 +411,6 @@ module.exports = {
   getUserWithdrawals,
   getSubmissionsByStatus,
   getPendingWithdrawals,
+  getUsersWithBalance,
   getBotStats,
 };
