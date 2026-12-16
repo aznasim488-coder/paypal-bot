@@ -1,0 +1,19 @@
+{
+  "name": "telegram-mail-otp-bot",
+  "version": "1.0.0",
+  "description": "Telegram Mail & OTP Verification Bot with Waiting Queue, bKash/Nagad Cashout, Supabase & Railway support",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "node --check src/index.js && node --check src/config.js && node --check src/db.js && node --check src/keyboards.js && node --check src/bot.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "dotenv": "^16.4.7",
+    "telegraf": "^4.16.3"
+  }
+}
