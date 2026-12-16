@@ -112,7 +112,7 @@ function cashoutAmountKeyboard(method, balance) {
 function adminCashoutActionsKeyboard(withdrawalId) {
   return Markup.inlineKeyboard([
     [
-      Markup.button.callback('✅ Approve Paid', `adm:wd_paid:${withdrawalId}`),
+      Markup.button.callback('✅ Approve Payment', `adm:wd_paid:${withdrawalId}`),
       Markup.button.callback('❌ Reject & Refund', `adm:wd_reject:${withdrawalId}`),
     ],
   ]);

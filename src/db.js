@@ -252,9 +252,10 @@ async function createCashoutRequest(userId, method, accountNumber, amount) {
   return data;
 }
 
-async function approveCashoutRequest(withdrawalId) {
+async function approveCashoutRequest(withdrawalId, transactionId) {
   const { data, error } = await supabase.rpc('approve_cashout_request', {
     p_withdrawal_id: Number(withdrawalId),
+    p_transaction_id: String(transactionId || '').trim(),
   });
   if (error) throw error;
   return data;

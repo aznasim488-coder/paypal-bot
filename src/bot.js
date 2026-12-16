@@ -623,9 +623,13 @@ function createBot() {
       const m = w.method === 'bkash' ? 'bKash' : 'Nagad';
       const icon =
         w.status === 'paid' ? '✅ Paid' : w.status === 'rejected' ? '❌ Rejected' : '⏳ Pending';
+      const trxPart =
+        w.status === 'paid' && w.transaction_id
+          ? `\n  └ 🧾 TrxID: <code>${escapeHtml(w.transaction_id)}</code>`
+          : '';
       return `• <b>#${w.id}</b> — <b>${formatTaka(w.amount)} Tk</b> via ${m} (<code>${escapeHtml(
         w.account_number
-      )}</code>) — ${icon}`;
+      )}</code>) — ${icon}${trxPart}`;
     });
 
     await safeEditOrReply(
@@ -896,38 +900,60 @@ function createBot() {
 
     const wdId = Number(ctx.match[1]);
     const wdBefore = await db.getWithdrawalWithUser(wdId);
-    const res = await db.approveCashoutRequest(wdId);
-
-    if (!res?.ok) {
-      return ctx.answerCbQuery(res?.error || 'Already processed', { show_alert: true });
+    if (!wdBefore) {
+      return ctx.answerCbQuery('Cashout request not found', { show_alert: true });
+    }
+    if (wdBefore.status !== 'pending') {
+      return ctx.answerCbQuery(`Already processed (${wdBefore.status})`, {
+        show_alert: true,
+      });
     }
 
-    await ctx.answerCbQuery('✅ Marked as Paid!');
+    await ctx.answerCbQuery('Please send the Transaction ID');
+    await db.upsertUser(ctx.from);
+    await db.setUserState(ctx.from.id, 'admin_awaiting_trx_id', wdId);
 
-    if (wdBefore) {
-      await safeEditOrReply(
+    await safeEditOrReply(
+      ctx,
+      buildAdminCashoutCard(wdBefore, wdBefore.users) +
+        `\n\n🧾 <b>Type and send the Transaction ID (TrxID) to approve this payment:</b>`,
+      Markup.inlineKeyboard([
+        [Markup.button.callback('❌ Cancel', `adm:cancel_trx:${wdId}`)],
+      ])
+    );
+  });
+
+  bot.action(/^adm:cancel_trx:(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx.from.id)) {
+      return ctx.answerCbQuery('Unauthorized', { show_alert: true });
+    }
+
+    const wdId = Number(ctx.match[1]);
+    await ctx.answerCbQuery('Cancelled');
+    await db.upsertUser(ctx.from);
+    await db.setUserState(ctx.from.id, null, null);
+
+    const wd = await db.getWithdrawalWithUser(wdId);
+    if (!wd) {
+      return safeEditOrReply(
         ctx,
-        buildAdminCashoutCard(wdBefore, wdBefore.users) +
-          `\n\n✅ <b>Status: Paid & Completed</b>`
+        `❌ Cashout request not found.`,
+        kb.cancelToHomeKeyboard('admin:panel', '🔙 Admin Panel')
       );
     }
 
-    const methodLabel = res.method === 'bkash' ? 'bKash' : 'Nagad';
-    try {
-      await ctx.telegram.sendMessage(
-        res.user_id,
-        `✅ <b>Cashout Paid! (#${wdId})</b>\n\n` +
-          `🏦 <b>Method:</b> <b>${methodLabel}</b>\n` +
-          `📱 <b>Number:</b> <code>${escapeHtml(res.account_number)}</code>\n` +
-          `💵 <b>Amount Sent:</b> <b>${formatTaka(res.amount)} Taka</b>`,
-        {
-          parse_mode: 'HTML',
-          ...Markup.inlineKeyboard([[Markup.button.callback('🏠 Main Menu', 'menu:home')]]),
-        }
+    if (wd.status !== 'pending') {
+      return safeEditOrReply(
+        ctx,
+        buildAdminCashoutCard(wd, wd.users) + `\n\n📌 <b>Status: ${escapeHtml(wd.status)}</b>`
       );
-    } catch (err) {
-      console.error(`Failed to message user ${res.user_id}:`, err.message);
     }
+
+    await safeEditOrReply(
+      ctx,
+      buildAdminCashoutCard(wd, wd.users),
+      kb.adminCashoutActionsKeyboard(wd.id)
+    );
   });
 
   bot.action(/^adm:wd_reject:(\d+)$/, async (ctx) => {
@@ -1179,7 +1205,7 @@ function createBot() {
       buildAdminCashoutCard(wd, wd.users),
       Markup.inlineKeyboard([
         [
-          Markup.button.callback('✅ Approve Paid', `adm:wd_paid:${wd.id}`),
+          Markup.button.callback('✅ Approve Payment', `adm:wd_paid:${wd.id}`),
           Markup.button.callback('❌ Reject & Refund', `adm:wd_reject:${wd.id}`),
         ],
         [Markup.button.callback('🔙 Back to Pending Cashouts', 'admin:list_cashouts')],
@@ -1199,7 +1225,74 @@ function createBot() {
     const user = await db.upsertUser(ctx.from);
     const state = user.state;
 
-    // 1. Admin changing OTP reward amount
+    // 1. Admin submitting Transaction ID to approve Cashout payment
+    if (state === 'admin_awaiting_trx_id' && user.state_sub_id && isAdmin(user.telegram_id)) {
+      const wdId = Number(user.state_sub_id);
+      const trxId = text.trim();
+
+      if (trxId.length < 2 || trxId.length > 100) {
+        return ctx.reply(
+          `❌ Please enter a valid Transaction ID (TrxID):`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback('❌ Cancel', `adm:cancel_trx:${wdId}`)],
+          ])
+        );
+      }
+
+      const wdBefore = await db.getWithdrawalWithUser(wdId);
+      const res = await db.approveCashoutRequest(wdId, trxId);
+      await db.setUserState(user.telegram_id, null, null);
+
+      if (!res?.ok) {
+        return ctx.reply(
+          `❌ <b>Could not approve cashout:</b> ${escapeHtml(res?.error || 'Already processed')}`,
+          {
+            parse_mode: 'HTML',
+            ...kb.cancelToHomeKeyboard('admin:panel', '🛠 Admin Panel'),
+          }
+        );
+      }
+
+      const methodLabel = res.method === 'bkash' ? 'bKash' : 'Nagad';
+
+      await ctx.reply(
+        (wdBefore
+          ? buildAdminCashoutCard(wdBefore, wdBefore.users) + '\n\n'
+          : `💸 <b>Cashout #${wdId}</b>\n\n`) +
+          `✅ <b>Payment Approved!</b>\n` +
+          `🧾 <b>Transaction ID:</b> <code>${escapeHtml(res.transaction_id)}</code>`,
+        {
+          parse_mode: 'HTML',
+          ...Markup.inlineKeyboard([
+            [Markup.button.callback('🛠 Admin Panel', 'admin:panel')],
+          ]),
+        }
+      );
+
+      try {
+        await ctx.telegram.sendMessage(
+          res.user_id,
+          `✅ <b>Cashout Payment Approved! (#${wdId})</b>\n\n` +
+            `🏦 <b>Method:</b> <b>${methodLabel}</b>\n` +
+            `📱 <b>Number:</b> <code>${escapeHtml(res.account_number)}</code>\n` +
+            `💵 <b>Amount Sent:</b> <b>${formatTaka(res.amount)} Taka</b>\n` +
+            `🧾 <b>Transaction ID (Tap to Copy):</b>\n` +
+            `<code>${escapeHtml(res.transaction_id)}</code>`,
+          {
+            parse_mode: 'HTML',
+            ...Markup.inlineKeyboard([
+              [Markup.button.callback('📜 Cashout History', 'wd:history')],
+              [Markup.button.callback('🏠 Main Menu', 'menu:home')],
+            ]),
+          }
+        );
+      } catch (err) {
+        console.error(`Failed to message user ${res.user_id}:`, err.message);
+      }
+      return;
+    }
+
+    // 2. Admin changing OTP reward amount
     if (state === 'admin_awaiting_reward' && isAdmin(user.telegram_id)) {
       const val = Number(text);
       if (Number.isNaN(val) || val <= 0) {

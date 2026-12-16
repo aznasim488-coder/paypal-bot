@@ -64,10 +64,13 @@ CREATE TABLE IF NOT EXISTS public.withdrawals (
     method TEXT NOT NULL CHECK (method IN ('bkash', 'nagad')),
     account_number TEXT NOT NULL,
     amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+    transaction_id TEXT,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'rejected')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     processed_at TIMESTAMPTZ
 );
+
+ALTER TABLE public.withdrawals ADD COLUMN IF NOT EXISTS transaction_id TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON public.withdrawals (status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_withdrawals_user_id ON public.withdrawals (user_id, created_at DESC);
@@ -202,15 +205,26 @@ BEGIN
 END;
 $$;
 
--- Atomic Cashout Paid Confirmation
-CREATE OR REPLACE FUNCTION public.approve_cashout_request(p_withdrawal_id BIGINT)
+-- Atomic Cashout Paid Confirmation (requires Transaction ID)
+DROP FUNCTION IF EXISTS public.approve_cashout_request(BIGINT);
+
+CREATE OR REPLACE FUNCTION public.approve_cashout_request(
+    p_withdrawal_id BIGINT,
+    p_transaction_id TEXT
+)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
     v_wd public.withdrawals%ROWTYPE;
+    v_trx TEXT;
 BEGIN
+    v_trx := NULLIF(TRIM(p_transaction_id), '');
+    IF v_trx IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'Transaction ID is required');
+    END IF;
+
     SELECT * INTO v_wd
     FROM public.withdrawals
     WHERE id = p_withdrawal_id
@@ -226,6 +240,7 @@ BEGIN
 
     UPDATE public.withdrawals
     SET status = 'paid',
+        transaction_id = v_trx,
         processed_at = NOW()
     WHERE id = p_withdrawal_id;
 
@@ -239,7 +254,8 @@ BEGIN
         'user_id', v_wd.user_id,
         'method', v_wd.method,
         'account_number', v_wd.account_number,
-        'amount', v_wd.amount
+        'amount', v_wd.amount,
+        'transaction_id', v_trx
     );
 END;
 $$;
